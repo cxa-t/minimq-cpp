@@ -197,7 +197,7 @@ namespace minimq
 
         bool rename(const std::string &nname) 
         {
-            return std::rename(_filename.c_str(), nname.c_str());
+            return (std::rename(_filename.c_str(), nname.c_str()) == 0);
         }
 
         static std::string parentDirectory(const std::string& filename)
