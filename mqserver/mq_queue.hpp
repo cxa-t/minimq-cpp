@@ -20,7 +20,7 @@ namespace minimq
         bool durable;
         bool exclusive;
         bool auto_delete;
-        std::unordered_map<std::string, std::string> args;
+        google::protobuf::Map<std::string, std::string> args;
 
         MsgQueue() {}
 
@@ -28,7 +28,7 @@ namespace minimq
             bool qdurable, 
             bool qexclusive,
             bool qauto_delete,
-            std::unordered_map<std::string, std::string> &qargs)
+            const google::protobuf::Map<std::string, std::string> &qargs)
             : name(qname)
             , durable(qdurable)
             , exclusive(qexclusive)
@@ -154,7 +154,7 @@ namespace minimq
             bool qdurable, 
             bool qexclusive,
             bool qauto_delete,
-            std::unordered_map<std::string, std::string> &qargs) 
+            const google::protobuf::Map<std::string, std::string> &qargs) 
         {
             std::unique_lock<std::mutex> lock(_mutex);
             auto it = _msg_queues.find(qname);
