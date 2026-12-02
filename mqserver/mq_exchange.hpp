@@ -25,13 +25,14 @@ namespace minimq
         // 是否自动删除标志
         bool auto_delete;
         // 其他参数
-        std::unordered_map<std::string, std::string> args;
+        google::protobuf::Map<std::string, std::string> args;
+
         Exchange() {}
         Exchange(const std::string &ename, 
             ExchangeType etype, 
             bool edurable,
             bool eauto_delete,
-            std::unordered_map<std::string, std::string> &eargs)
+            const google::protobuf::Map<std::string, std::string> &eargs)
             : name(ename)
             , type(etype)
             , durable(edurable)
@@ -110,7 +111,8 @@ namespace minimq
         {
             #define DROP_TABLE "drop table if exists exchange_table;"
             bool ret = _sql_helper.exec(DROP_TABLE, nullptr, nullptr);
-            if (ret == false) {
+            if (ret == false) 
+            {
                 DLOG("删除交换机数据库表失败！！");
                 abort();//直接异常退出程序
             }
@@ -171,9 +173,8 @@ namespace minimq
             _exchanges = _mapper.recovery();
         }
         //声明交换机
-        bool declareExchange(const std::string &name,
-            ExchangeType type, bool durable, bool auto_delete,
-            std::unordered_map<std::string, std::string> &args) 
+        bool declareExchange(const std::string &name, ExchangeType type, bool durable, bool auto_delete,
+            const google::protobuf::Map<std::string, std::string> &args) 
         {
             std::unique_lock<std::mutex> lock(_mutex);
             
