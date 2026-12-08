@@ -1,8 +1,6 @@
 #ifndef __M_CHANNEL_H__
 #define __M_CHANNEL_H__
-#include "muduo/net/TcpConnection.h"
-#include "muduo/proto/codec.h"
-#include "muduo/proto/dispatcher.h"
+#include "../mqcommon/mq_codec.hpp"
 #include "../mqcommon/mq_logger.hpp"
 #include "../mqcommon/mq_helper.hpp"
 #include "../mqcommon/mq_msg.pb.h"
@@ -27,11 +25,11 @@ namespace minimq
     using basicAckRequestPtr = std::shared_ptr<basicAckRequest>;
     using basicConsumeRequestPtr = std::shared_ptr<basicConsumeRequest>;
     using basicCancelRequestPtr = std::shared_ptr<basicCancelRequest>;
-    class Channel 
+    class Channel : public std::enable_shared_from_this<Channel>
     {
     public:
         using ptr = std::shared_ptr<Channel>;
-        Channel(const std::string &id, const VirtualHost::ptr &host, const ConsumerManager::ptr &cmp, const ProtobufCodecPtr &codec, const muduo::net::TcpConnectionPtr &conn, const threadpool::ptr &pool)
+        Channel(const std::string &id, const VirtualHost::ptr &host, const ConsumerManager::ptr &cmp, const ProtobufCodecPtr &codec, const TcpConnection::ptr &conn, const threadpool::ptr &pool)
             : _cid(id)
             , _conn(conn)
             , _codec(codec)
@@ -115,7 +113,7 @@ namespace minimq
                     //3. 将消息添加到队列中（添加消息的管理）
                     _host->basicPublish(binding.first, properties, req->body());
                     //4. 向线程池中添加一个消息消费任务（向指定队列的订阅者去推送消息--线程池完成）
-                    auto task = std::bind(&Channel::consume, this, binding.first);
+                    auto task = std::bind(&Channel::consume, shared_from_this(), binding.first);
                     _pool->push(task);
                 }
             }
@@ -137,7 +135,10 @@ namespace minimq
             if (ret == false) 
                 return basicResponse(false, req->rid(), req->cid());
             //2. 创建队列的消费者
-            auto cb = std::bind(&Channel::callback, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
+            std::weak_ptr<Channel> channel = shared_from_this();
+            auto cb = [channel](const std::string& tag, const BasicProperties* bp, const std::string& body) {
+                if (auto self = channel.lock()) self->callback(tag, bp, body);
+            };
             //创建了消费者之后，当前的channel角色就是个消费者
             _consumer = _cmp->create(req->consumer_tag(), req->queue_name(), req->auto_ack(), cb);
             return basicResponse(true, req->rid(), req->cid());
@@ -201,7 +202,7 @@ namespace minimq
     private:
         std::string _cid;
         Consumer::ptr _consumer;
-        muduo::net::TcpConnectionPtr _conn;
+        TcpConnection::ptr _conn;
         ProtobufCodecPtr _codec;
         ConsumerManager::ptr _cmp;
         VirtualHost::ptr _host;
@@ -215,7 +216,7 @@ namespace minimq
         ChannelManager(){}
         bool openChannel(const std::string &id, const VirtualHost::ptr &host, 
             const ConsumerManager::ptr &cmp, const ProtobufCodecPtr &codec, 
-            const muduo::net::TcpConnectionPtr &conn, const threadpool::ptr &pool) 
+            const TcpConnection::ptr &conn, const threadpool::ptr &pool)
         {
             std::unique_lock<std::mutex> lock(_mutex);
             auto it = _channels.find(id);
