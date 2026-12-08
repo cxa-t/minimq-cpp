@@ -1,21 +1,13 @@
 #ifndef __M_CONNECTION_H__
 #define __M_CONNECTION_H__
 
-#include "muduo/proto/dispatcher.h"
-#include "muduo/proto/codec.h"
-#include "muduo/base/Logging.h"
-#include "muduo/base/Mutex.h"
-#include "muduo/net/EventLoop.h"
-#include "muduo/net/TcpClient.h"
-#include "muduo/net/EventLoopThread.h"
-#include "muduo/base/CountDownLatch.h"
+#include "../mqcommon/mq_codec.hpp"
 
 #include "mq_channel.hpp"
 #include "mq_worker.hpp"
 
 using std::placeholders::_1;
 using std::placeholders::_2;
-using std::placeholders::_3;
 
 namespace minimq 
 {
@@ -24,20 +16,23 @@ namespace minimq
     public:
         using ptr = std::shared_ptr<Connection>;
         Connection(const std::string &sip, int sport, const AsyncWorker::ptr &worker)
-            : _latch(1)
-            , _client(worker->loopthread.startLoop(), muduo::net::InetAddress(sip, sport), "Client")
-            , _dispatcher(std::bind(&Connection::onUnknownMessage, this, _1, _2, _3))
-            , _codec(std::make_shared<ProtobufCodec>( std::bind(&ProtobufDispatcher::onProtobufMessage, &_dispatcher, _1, _2, _3)))
+            : _dispatcher(std::bind(&Connection::onUnknownMessage, this, _1, _2))
+            , _codec(std::make_shared<ProtobufCodec>( std::bind(&ProtobufDispatcher::onProtobufMessage, &_dispatcher, _1, _2)))
             , _worker(worker)
             , _channel_manager(std::make_shared<ChannelManager>())
         {
-            _dispatcher.registerMessageCallback<basicCommonResponse>(std::bind(&Connection::basicResponse, this, _1, _2, _3));
-            _dispatcher.registerMessageCallback<basicConsumeResponse>(std::bind(&Connection::consumeResponse, this, _1, _2, _3));
-            _client.setMessageCallback(std::bind(&ProtobufCodec::onMessage, _codec.get(), _1, _2, _3));
-            _client.setConnectionCallback(std::bind(&Connection::onConnection, this, _1));      
-            _client.connect();
-            _latch.wait();//阻塞等待，直到连接建立成功
+            _dispatcher.registerMessageCallback<basicCommonResponse>(std::bind(&Connection::basicResponse, this, _1, _2));
+            _dispatcher.registerMessageCallback<basicConsumeResponse>(std::bind(&Connection::consumeResponse, this, _1, _2));
+            _conn = _worker->loop->connect(sip, sport,
+                std::bind(&ProtobufCodec::onMessage, _codec.get(), _1, _2),
+                [this](const TcpConnection::ptr& conn) {
+                    if (!conn->connected()) _channel_manager->disconnected();
+                });
         }
+
+        Connection(const Connection&) = delete;
+        Connection& operator=(const Connection&) = delete;
+        ~Connection() { _worker->loop->disconnect(_conn); }
 
         Channel::ptr openChannel() 
         {
@@ -57,7 +52,7 @@ namespace minimq
             _channel_manager->remove(channel->cid());
         }
     private:
-        void basicResponse(const muduo::net::TcpConnectionPtr& conn, const basicCommonResponsePtr& message, muduo::Timestamp) 
+        void basicResponse(const TcpConnection::ptr& conn, const basicCommonResponsePtr& message)
         {
             //1. 找到信道
             Channel::ptr channel = _channel_manager->get(message->cid());
@@ -70,7 +65,7 @@ namespace minimq
             channel->putBasicResponse(message);
         }
 
-        void consumeResponse(const muduo::net::TcpConnectionPtr& conn, const basicConsumeResponsePtr& message, muduo::Timestamp)
+        void consumeResponse(const TcpConnection::ptr& conn, const basicConsumeResponsePtr& message)
         {
             //1. 找到信道
             Channel::ptr channel = _channel_manager->get(message->cid());
@@ -85,25 +80,14 @@ namespace minimq
             });
         }
 
-        void onUnknownMessage(const muduo::net::TcpConnectionPtr& conn, const MessagePtr& message, muduo::Timestamp) 
+        void onUnknownMessage(const TcpConnection::ptr& conn, const MessagePtr& message)
         {
-            LOG_INFO << "onUnknownMessage: " << message->GetTypeName();
+            ELOG("未知消息类型 %s", message->GetTypeName().c_str());
             conn->shutdown();
         }
 
-        void onConnection(const muduo::net::TcpConnectionPtr&conn)
-        {
-            if (conn->connected()) 
-            {
-                _latch.countDown();//唤醒主线程中的阻塞
-                _conn = conn;
-            }
-            else _conn.reset(); //连接关闭时的操作
-        }
     private:
-        muduo::CountDownLatch _latch;//实现同步的
-        muduo::net::TcpConnectionPtr _conn;//客户端对应的连接
-        muduo::net::TcpClient _client;//客户端
+        TcpConnection::ptr _conn;//客户端对应的连接
         ProtobufDispatcher _dispatcher;//请求分发器
         ProtobufCodecPtr _codec;//协议处理器
         AsyncWorker::ptr _worker;
