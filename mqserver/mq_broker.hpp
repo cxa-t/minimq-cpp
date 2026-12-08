@@ -1,11 +1,6 @@
 #ifndef __M_BROKER_H__
 #define __M_BROKER_H__
-#include "muduo/proto/codec.h"
-#include "muduo/proto/dispatcher.h"
-#include "muduo/base/Logging.h"
-#include "muduo/base/Mutex.h"
-#include "muduo/net/EventLoop.h"
-#include "muduo/net/TcpServer.h"
+#include "../mqcommon/mq_codec.hpp"
 #include "../mqcommon/mq_threadpool.hpp"
 #include "../mqcommon/mq_msg.pb.h"
 #include "../mqcommon/mq_proto.pb.h"
@@ -23,12 +18,11 @@ namespace minimq
     public:
         typedef std::shared_ptr<google::protobuf::Message> MessagePtr;
 
-        Server(int port, const std::string &basedir): _server(&_baseloop, muduo::net::InetAddress("0.0.0.0", port), 
-            "Server", muduo::net::TcpServer::kReusePort),
+        Server(int port, const std::string &basedir): _port(port), _baseloop(std::make_shared<EventLoop>()),
             _dispatcher(std::bind(&Server::onUnknownMessage, this, std::placeholders::_1, 
-                std::placeholders::_2, std::placeholders::_3)),
+                std::placeholders::_2)),
             _codec(std::make_shared<ProtobufCodec>(std::bind(&ProtobufDispatcher::onProtobufMessage, &_dispatcher, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3))),
+                std::placeholders::_1, std::placeholders::_2))),
             _virtual_host(std::make_shared<VirtualHost>(HOSTNAME, basedir, basedir + DBFILE)),
             _consumer_manager(std::make_shared<ConsumerManager>()),
             _connection_manager(std::make_shared<ConnectionManager>()),
@@ -40,43 +34,44 @@ namespace minimq
                 _consumer_manager->initQueueConsumer(q.first);
             //注册业务请求处理函数
             _dispatcher.registerMessageCallback<minimq::openChannelRequest>(std::bind(&Server::onOpenChannel, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                std::placeholders::_1, std::placeholders::_2));
             _dispatcher.registerMessageCallback<minimq::closeChannelRequest>(std::bind(&Server::onCloseChannel, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                std::placeholders::_1, std::placeholders::_2));
             _dispatcher.registerMessageCallback<minimq::declareExchangeRequest>(std::bind(&Server::onDeclareExchange, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                std::placeholders::_1, std::placeholders::_2));
             _dispatcher.registerMessageCallback<minimq::deleteExchangeRequest>(std::bind(&Server::onDeleteExchange, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                std::placeholders::_1, std::placeholders::_2));
             _dispatcher.registerMessageCallback<minimq::declareQueueRequest>(std::bind(&Server::onDeclareQueue, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                std::placeholders::_1, std::placeholders::_2));
             _dispatcher.registerMessageCallback<minimq::deleteQueueRequest>(std::bind(&Server::onDeleteQueue, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                std::placeholders::_1, std::placeholders::_2));
             _dispatcher.registerMessageCallback<minimq::queueBindRequest>(std::bind(&Server::onQueueBind, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                std::placeholders::_1, std::placeholders::_2));
             _dispatcher.registerMessageCallback<minimq::queueUnBindRequest>(std::bind(&Server::onQueueUnBind, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                std::placeholders::_1, std::placeholders::_2));
             _dispatcher.registerMessageCallback<minimq::basicPublishRequest>(std::bind(&Server::onBasicPublish, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                std::placeholders::_1, std::placeholders::_2));
             _dispatcher.registerMessageCallback<minimq::basicAckRequest>(std::bind(&Server::onBasicAck, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                std::placeholders::_1, std::placeholders::_2));
             _dispatcher.registerMessageCallback<minimq::basicConsumeRequest>(std::bind(&Server::onBasicConsume, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
+                std::placeholders::_1, std::placeholders::_2));
             _dispatcher.registerMessageCallback<minimq::basicCancelRequest>(std::bind(&Server::onBasicCancel, this, 
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
-
-            _server.setMessageCallback(std::bind(&ProtobufCodec::onMessage, _codec.get(),
-                std::placeholders::_1, std::placeholders::_2, std::placeholders::_3));
-            _server.setConnectionCallback(std::bind(&Server::onConnection, this, std::placeholders::_1));
+                std::placeholders::_1, std::placeholders::_2));
         }
+
+        Server(const Server&) = delete;
+        Server& operator=(const Server&) = delete;
 
         void start() 
         {
-            _server.start();
-            _baseloop.loop();
+            _baseloop->listen(_port,
+                std::bind(&ProtobufCodec::onMessage, _codec.get(), std::placeholders::_1, std::placeholders::_2),
+                std::bind(&Server::onConnection, this, std::placeholders::_1));
+            _baseloop->loop();
         }
     private:
         //打开信道
-        void onOpenChannel(const muduo::net::TcpConnectionPtr& conn, const openChannelRequestPtr& message, muduo::Timestamp) 
+        void onOpenChannel(const TcpConnection::ptr& conn, const openChannelRequestPtr& message)
         {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) 
@@ -89,7 +84,7 @@ namespace minimq
         }
 
         //关闭信道
-        void onCloseChannel(const muduo::net::TcpConnectionPtr& conn, const closeChannelRequestPtr& message, muduo::Timestamp) 
+        void onCloseChannel(const TcpConnection::ptr& conn, const closeChannelRequestPtr& message)
         {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) 
@@ -102,7 +97,7 @@ namespace minimq
         }
 
         //声明交换机
-        void onDeclareExchange(const muduo::net::TcpConnectionPtr& conn, const declareExchangeRequestPtr& message, muduo::Timestamp) 
+        void onDeclareExchange(const TcpConnection::ptr& conn, const declareExchangeRequestPtr& message)
         {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) 
@@ -121,7 +116,7 @@ namespace minimq
         }
 
         //删除交换机
-        void onDeleteExchange(const muduo::net::TcpConnectionPtr& conn, const deleteExchangeRequestPtr& message, muduo::Timestamp) 
+        void onDeleteExchange(const TcpConnection::ptr& conn, const deleteExchangeRequestPtr& message)
         {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) 
@@ -140,7 +135,7 @@ namespace minimq
         }
 
         //声明队列
-        void onDeclareQueue(const muduo::net::TcpConnectionPtr& conn, const declareQueueRequestPtr& message, muduo::Timestamp) 
+        void onDeclareQueue(const TcpConnection::ptr& conn, const declareQueueRequestPtr& message)
         {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) 
@@ -159,7 +154,7 @@ namespace minimq
         }
 
         //删除队列
-        void onDeleteQueue(const muduo::net::TcpConnectionPtr& conn, const deleteQueueRequestPtr& message, muduo::Timestamp) 
+        void onDeleteQueue(const TcpConnection::ptr& conn, const deleteQueueRequestPtr& message)
         {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) 
@@ -178,7 +173,7 @@ namespace minimq
         }
 
         //队列绑定
-        void onQueueBind(const muduo::net::TcpConnectionPtr& conn, const queueBindRequestPtr& message, muduo::Timestamp) 
+        void onQueueBind(const TcpConnection::ptr& conn, const queueBindRequestPtr& message)
         {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) 
@@ -197,7 +192,7 @@ namespace minimq
         }
 
         //队列解绑
-        void onQueueUnBind(const muduo::net::TcpConnectionPtr& conn, const queueUnBindRequestPtr& message, muduo::Timestamp) 
+        void onQueueUnBind(const TcpConnection::ptr& conn, const queueUnBindRequestPtr& message)
         {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) 
@@ -216,7 +211,7 @@ namespace minimq
         }
 
         //消息发布
-        void onBasicPublish(const muduo::net::TcpConnectionPtr& conn, const basicPublishRequestPtr& message, muduo::Timestamp) 
+        void onBasicPublish(const TcpConnection::ptr& conn, const basicPublishRequestPtr& message)
         {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) 
@@ -235,7 +230,7 @@ namespace minimq
         }
 
         //消息确认
-        void onBasicAck(const muduo::net::TcpConnectionPtr& conn, const basicAckRequestPtr& message, muduo::Timestamp) 
+        void onBasicAck(const TcpConnection::ptr& conn, const basicAckRequestPtr& message)
         {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) 
@@ -254,7 +249,7 @@ namespace minimq
         }
 
         //队列消息订阅
-        void onBasicConsume(const muduo::net::TcpConnectionPtr& conn, const basicConsumeRequestPtr& message, muduo::Timestamp) {
+        void onBasicConsume(const TcpConnection::ptr& conn, const basicConsumeRequestPtr& message) {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) {
                 DLOG("队列消息订阅时，没有找到连接对应的Connection对象！");
@@ -270,7 +265,7 @@ namespace minimq
         }
 
         //队列消息取消订阅
-        void onBasicCancel(const muduo::net::TcpConnectionPtr& conn, const basicCancelRequestPtr& message, muduo::Timestamp) {
+        void onBasicCancel(const TcpConnection::ptr& conn, const basicCancelRequestPtr& message) {
             Connection::ptr mconn = _connection_manager->getConnection(conn);
             if (mconn.get() == nullptr) {
                 DLOG("队列消息取消订阅时，没有找到连接对应的Connection对象！");
@@ -285,13 +280,13 @@ namespace minimq
             return cp->basicCancel(message);
         }
 
-        void onUnknownMessage(const muduo::net::TcpConnectionPtr& conn, const MessagePtr& message, muduo::Timestamp) 
+        void onUnknownMessage(const TcpConnection::ptr& conn, const MessagePtr& message)
         {
-            LOG_INFO << "onUnknownMessage: " << message->GetTypeName();
+            ELOG("未知消息类型 %s", message->GetTypeName().c_str());
             conn->shutdown();
         }
 
-        void onConnection(const muduo::net::TcpConnectionPtr &conn) 
+        void onConnection(const TcpConnection::ptr &conn)
         {
             if (conn->connected()) 
                 _connection_manager->newConnection(_virtual_host, _consumer_manager, _codec, conn, _threadpool);
@@ -299,8 +294,8 @@ namespace minimq
                 _connection_manager->delConnection(conn);
         }
     private:
-        muduo::net::EventLoop _baseloop;
-        muduo::net::TcpServer _server;//服务器对象
+        int _port;
+        std::shared_ptr<EventLoop> _baseloop;
         ProtobufDispatcher _dispatcher;//请求分发器对象--要向其中注册请求处理函数
         ProtobufCodecPtr _codec;//protobuf协议处理器--针对收到的请求数据进行protobuf协议处理
         VirtualHost::ptr _virtual_host;
