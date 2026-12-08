@@ -1,8 +1,6 @@
 #ifndef __M_CHANNEL_H__
 #define __M_CHANNEL_H__
-#include "muduo/net/TcpConnection.h"
-#include "muduo/proto/codec.h"
-#include "muduo/proto/dispatcher.h"
+#include "../mqcommon/mq_codec.hpp"
 #include "../mqcommon/mq_logger.hpp"
 #include "../mqcommon/mq_helper.hpp"
 #include "../mqcommon/mq_msg.pb.h"
@@ -23,13 +21,23 @@ namespace minimq
     {
     public:
         using ptr = std::shared_ptr<Channel>;
-        Channel(const muduo::net::TcpConnectionPtr& conn, const ProtobufCodecPtr& codec)
+        Channel(const TcpConnection::ptr& conn, const ProtobufCodecPtr& codec)
             : _cid(UUIDHelper::uuid())
             , _conn(conn)
             , _codec(codec)
         {}
 
-        ~Channel() { basicCancel(); }
+        ~Channel()
+        {
+            try { if (_conn && _conn->connected()) basicCancel(); }
+            catch (const std::runtime_error&) {}
+        }
+
+        void disconnected()
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _cv.notify_all();
+        }
         
         std::string cid() { return _cid; }
         
@@ -46,6 +54,7 @@ namespace minimq
 
         void closeChannel() 
         {
+            basicCancel();
             std::string rid = UUIDHelper::uuid();
             closeChannelRequest req; 
             req.set_rid(rid);
@@ -249,16 +258,16 @@ namespace minimq
         {
             std::unique_lock<std::mutex> lock(_mutex);
             _cv.wait(lock, [&rid, this](){
-                return _basic_resp.find(rid) != _basic_resp.end();
+                return !_conn->connected() || _basic_resp.count(rid);
             });
-            //while(condition()) _cv.wait();
+            if (!_basic_resp.count(rid)) throw std::runtime_error("connection closed while waiting for response");
             basicCommonResponsePtr basic_resp = _basic_resp[rid];
             _basic_resp.erase(rid);
             return basic_resp;
         }
     private:
         std::string _cid;
-        muduo::net::TcpConnectionPtr _conn;
+        TcpConnection::ptr _conn;
         ProtobufCodecPtr _codec;
         Consumer::ptr _consumer;
         std::mutex _mutex;
@@ -273,7 +282,7 @@ namespace minimq
 
         ChannelManager(){}
 
-        Channel::ptr create(const muduo::net::TcpConnectionPtr &conn, const ProtobufCodecPtr &codec) 
+        Channel::ptr create(const TcpConnection::ptr &conn, const ProtobufCodecPtr &codec)
         {
             std::unique_lock<std::mutex> lock(_mutex);
             auto channel = std::make_shared<Channel>(conn, codec);
@@ -285,6 +294,12 @@ namespace minimq
         {
             std::unique_lock<std::mutex> lock(_mutex);
             _channels.erase(cid);
+        }
+
+        void disconnected()
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            for (auto& entry : _channels) entry.second->disconnected();
         }
 
         Channel::ptr get(const std::string &cid) 
