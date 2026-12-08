@@ -6,7 +6,7 @@ namespace minimq
     {
     public:
         using ptr = std::shared_ptr<Connection>;
-        Connection(const VirtualHost::ptr &host, const ConsumerManager::ptr &cmp, const ProtobufCodecPtr &codec, const muduo::net::TcpConnectionPtr &conn, const threadpool::ptr &pool) 
+        Connection(const VirtualHost::ptr &host, const ConsumerManager::ptr &cmp, const ProtobufCodecPtr &codec, const TcpConnection::ptr &conn, const threadpool::ptr &pool)
             :_conn(conn)
             , _codec(codec)
             , _cmp(cmp)
@@ -49,7 +49,7 @@ namespace minimq
             _codec->send(_conn, resp);
         }
     private:
-        muduo::net::TcpConnectionPtr _conn;
+        TcpConnection::ptr _conn;
         ProtobufCodecPtr _codec;
         ConsumerManager::ptr _cmp;
         VirtualHost::ptr _host;
@@ -64,7 +64,7 @@ namespace minimq
 
         ConnectionManager() {}
 
-        void newConnection(const VirtualHost::ptr &host, const ConsumerManager::ptr &cmp, const ProtobufCodecPtr &codec, const muduo::net::TcpConnectionPtr &conn, const threadpool::ptr &pool) 
+        void newConnection(const VirtualHost::ptr &host, const ConsumerManager::ptr &cmp, const ProtobufCodecPtr &codec, const TcpConnection::ptr &conn, const threadpool::ptr &pool)
         {
             std::unique_lock<std::mutex> lock(_mutex);
             auto it = _conns.find(conn);
@@ -74,13 +74,13 @@ namespace minimq
             _conns.insert(std::make_pair(conn, self_conn));
         }
 
-        void delConnection(const muduo::net::TcpConnectionPtr &conn) 
+        void delConnection(const TcpConnection::ptr &conn)
         {
             std::unique_lock<std::mutex> lock(_mutex);
             _conns.erase(conn);
         }
 
-        Connection::ptr getConnection(const muduo::net::TcpConnectionPtr &conn) 
+        Connection::ptr getConnection(const TcpConnection::ptr &conn)
         {
             std::unique_lock<std::mutex> lock(_mutex);
             auto it = _conns.find(conn);
@@ -90,6 +90,6 @@ namespace minimq
         }
     private:
         std::mutex _mutex;
-        std::unordered_map<muduo::net::TcpConnectionPtr, Connection::ptr> _conns;
+        std::unordered_map<TcpConnection::ptr, Connection::ptr> _conns;
     };
 }
